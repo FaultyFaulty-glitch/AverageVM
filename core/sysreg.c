@@ -1,6 +1,8 @@
 #include "sysreg.h"
 
 #include <mach/mach_time.h>
+#include <pthread.h>
+#include <sys/sysctl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -13,8 +15,8 @@
 /* System registers are named by op0:op1:CRn:CRm:op2, which is bits 20..5 of MRS/MSR. */
 #define R(op0, op1, crn, crm, op2) ((op0) << 14 | (op1) << 11 | (crn) << 7 | (crm) << 3 | (op2))
 
-/* ID registers: only features the translator handles. Host features are a
-   superset (Apple M1 and later), so copied instructions always exist. */
+/* ID registers: upper bounds on the features the translator handles.
+   Instructions copied to the host additionally depend on its CPU features. */
 #define ID_AA64PFR0  0x1100000001110011ull /* EL0/EL1 AArch64, FP+AdvSIMD with FP16, GICv3 sysregs, CSV2, CSV3 */
 #define ID_AA64ISAR0 0x0011100110212120ull /* AES+PMULL, SHA1, SHA2/512, CRC32, LSE, RDM, SHA3, DotProd, FHM, FlagM */
 #define ID_AA64ISAR1 0x0000001110211011ull /* DPB, PAuth (no-op), JSCVT, FCMA, LRCPC2, PACGA, FRINTTS, SB */
@@ -25,6 +27,58 @@
 #define CTR_EL0      0x9444c004ull         /* 64-byte lines, PIPT I-cache, IDC */
 #define CLIDR        0x0a200023ull         /* L1 split, L2 unified */
 #define CNTFRQ       24000000ull
+
+/* Cache the host feature intersection once per process. The guest can
+   select fallback code for optional instructions it discovers via MRS.
+   This does not emulate instructions compiled unconditionally into a guest. */
+static pthread_once_t host_isa_once = PTHREAD_ONCE_INIT;
+static uint64_t guest_isar0 = ID_AA64ISAR0;
+static uint64_t guest_isar1 = ID_AA64ISAR1;
+
+static int host_has(const char *name, const char *legacy) {
+    int value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname(name, &value, &size, NULL, 0) == 0)
+        return size == sizeof(value) && value > 0;
+    if (legacy) {
+        value = 0;
+        size = sizeof(value);
+        if (sysctlbyname(legacy, &value, &size, NULL, 0) == 0)
+            return size == sizeof(value) && value > 0;
+    }
+    return 0;
+}
+
+static uint64_t limit_field(uint64_t reg, unsigned shift, unsigned max) {
+    uint64_t field = (reg >> shift) & 15u;
+    if (field <= max) return reg;
+    return (reg & ~(15ull << shift)) | ((uint64_t)max << shift);
+}
+
+static void init_host_isa(void) {
+    /* Keep emulated system and pointer-authentication features unchanged.
+       Baseline A12+ crypto/FP/atomic instructions remain available. */
+    if (!host_has("hw.optional.arm.FEAT_SHA512", "hw.optional.armv8_2_sha512"))
+        guest_isar0 = limit_field(guest_isar0, 12, 1);
+    if (!host_has("hw.optional.arm.FEAT_SHA3", "hw.optional.armv8_2_sha3"))
+        guest_isar0 = limit_field(guest_isar0, 32, 0);
+    if (!host_has("hw.optional.arm.FEAT_DotProd", NULL))
+        guest_isar0 = limit_field(guest_isar0, 44, 0);
+    if (!host_has("hw.optional.arm.FEAT_FHM", "hw.optional.armv8_2_fhm"))
+        guest_isar0 = limit_field(guest_isar0, 48, 0);
+    if (!host_has("hw.optional.arm.FEAT_FlagM", NULL))
+        guest_isar0 = limit_field(guest_isar0, 52, 0);
+    if (!host_has("hw.optional.arm.FEAT_LRCPC", NULL))
+        guest_isar1 = limit_field(guest_isar1, 20, 0);
+    else if (!host_has("hw.optional.arm.FEAT_LRCPC2", NULL))
+        guest_isar1 = limit_field(guest_isar1, 20, 1);
+    if (!host_has("hw.optional.arm.FEAT_FRINTTS", NULL))
+        guest_isar1 = limit_field(guest_isar1, 32, 0);
+    if (!host_has("hw.optional.arm.FEAT_SB", NULL))
+        guest_isar1 = limit_field(guest_isar1, 36, 0);
+    fprintf(stderr, "guest ISA: ISAR0=%016llx ISAR1=%016llx (host-filtered)\n",
+            (unsigned long long)guest_isar0, (unsigned long long)guest_isar1);
+}
 
 static uint64_t counter(void) {
     return mach_absolute_time(); /* 24 MHz on Apple silicon */
@@ -118,8 +172,8 @@ static int read_reg(HvCpu *cpu, uint32_t reg, uint64_t *v) {
     case R(3, 0, 0, 0, 6): *v = 0; return 0;                             /* REVIDR */
     case R(3, 0, 0, 4, 0): *v = ID_AA64PFR0; return 0;
     case R(3, 0, 0, 5, 0): *v = ID_AA64DFR0; return 0;
-    case R(3, 0, 0, 6, 0): *v = ID_AA64ISAR0; return 0;
-    case R(3, 0, 0, 6, 1): *v = ID_AA64ISAR1; return 0;
+    case R(3, 0, 0, 6, 0): pthread_once(&host_isa_once, init_host_isa); *v = guest_isar0; return 0;
+    case R(3, 0, 0, 6, 1): pthread_once(&host_isa_once, init_host_isa); *v = guest_isar1; return 0;
     case R(3, 0, 0, 7, 0): *v = ID_AA64MMFR0; return 0;
     case R(3, 0, 0, 7, 1): *v = ID_AA64MMFR1; return 0;
     case R(3, 3, 0, 0, 1): *v = CTR_EL0; return 0;
