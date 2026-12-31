@@ -52,9 +52,13 @@ enum Device {
         return nil
     }
 
-    /// The virtual CPU offers Armv8.5 instructions (core/sysreg.c), and macOS uses them. They run as
-    /// they are, so the chip needs them too: A14, M1 and later, which is iPhone13,x and iPad13,x up.
+    /// A12Z iPad Pro models are an experimental target of the host ISA filtering port.
+    /// Other older devices keep the upstream compatibility gate.
+    static let experimentalA12Z = ["iPad8,9", "iPad8,10", "iPad8,11", "iPad8,12"].contains(HengeLog.deviceModel)
+
+    /// The upstream engine targets A14/M1 and later; the A12Z path is not yet validated.
     static let chipTooOld: Bool = {
+        if experimentalA12Z { return false }
         let model = HengeLog.deviceModel
         guard model.hasPrefix("iPhone") || model.hasPrefix("iPad"),
               let major = Int(model.drop { !$0.isNumber }.prefix { $0.isNumber }) else { return false }
