@@ -21,3 +21,7 @@ Feature masking only helps guest code that checks CPU features. The translator s
 5. Benchmark against UTM TCG using the same guest workloads, vCPU count and RAM; report boot time, CPU throughput, and peak memory separately.
 
 No A12Z boot or speed improvement has been verified at this stage.
+
+## CI build
+
+Pushes to `a12z-compat` trigger the Build Henge IPA workflow. The IPA is available in the workflow artifacts after a successful run; a successful build does not establish A12Z boot compatibility.
