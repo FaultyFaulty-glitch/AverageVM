@@ -265,5 +265,20 @@ PROGRAM pac
 2:  mov x10, x30
 END pac
 
+// JIT-only: raw EOR3 opcodes also assemble on SDKs without SHA3.
+PROGRAM eor3_portable
+    .long 0xce014c41
+    .long 0xce031040
+    .long 0xce061ca5
+    .long 0xce0a2128
+    .long 0xce0b316b
+    .long 0xce0e35ad
+    .long 0xce0f3e0f
+    .long 0xce114631
+    .long 0xce135272
+    .long 0xce1d7fdf
+    .long 0xce175ed5
+END eor3_portable
+
     .p2align 14
 _jit_programs_finish:

@@ -577,7 +577,26 @@ static uint32_t slot_of(int reg) {
 
 /* ---- instruction groups ---- */
 
+/* FEAT_SHA3 EOR3 is used unconditionally by some guest kernels, even when
+   ISAR0.SHA3 is zero. Lower it to baseline AdvSIMD on every host.
+   XOR is commutative: keep an original source that aliases Rd in the first
+   operation so overwriting Rd cannot destroy the final input. */
+static int translate_eor3(Emit *e, uint32_t insn) {
+    if ((insn & 0xffe08000u) != 0xce000000u) return 0;
+    unsigned d = insn & 31u, n = (insn >> 5) & 31u;
+    unsigned a = (insn >> 10) & 31u, m = (insn >> 16) & 31u;
+    if (a == d) {
+        if (n != d) { a = n; n = d; }
+        else if (m != d) { a = m; m = d; }
+        else return 1; /* d ^ d ^ d == d */
+    }
+    put(e, 0x6e201c00u | (m << 16) | (n << 5) | d);
+    put(e, 0x6e201c00u | (a << 16) | (d << 5) | d);
+    return 1;
+}
+
 static void translate_copy(Emit *e, uint32_t insn) {
+    if (translate_eor3(e, insn)) return;
     uint32_t fields = hv_gpr_fields(insn);
     if (!fields) {
         put(e, insn);

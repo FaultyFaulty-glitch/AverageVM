@@ -13,6 +13,7 @@ DECLARE_PROGRAM(pcrel);
 DECLARE_PROGRAM(long_block);
 DECLARE_PROGRAM(pstate_bits);
 DECLARE_PROGRAM(pac);
+DECLARE_PROGRAM(eor3_portable);
 extern const char jit_programs_begin[], jit_programs_finish[];
 
 static const TestProgram programs[] = {
@@ -69,6 +70,26 @@ int main(void) {
         if (!bad) bad = compare_cpus("pac", &want, &jit);
         printf("%-12s       : %s\n", "pac", bad ? "FAIL" : "ok");
         failed += bad != 0;
+    }
+    /* EOR3: compare against scalar XOR, without executing SHA3 on the host. */
+    {
+        static HvCpu init, want, jit;
+        static const TestProgram prog = TEST_PROGRAM(eor3_portable);
+        static const unsigned regs[][4] = {{1, 2, 1, 19}, {0, 2, 3, 4}, {5, 5, 6, 7}, {8, 9, 10, 8}, {11, 11, 11, 12}, {13, 13, 14, 13}, {15, 16, 15, 15}, {17, 17, 17, 17}, {18, 19, 19, 20}, {31, 30, 29, 31}, {21, 22, 23, 23}};
+        for (int variant = 0; variant < 2; variant++) {
+            memset(&init, 0, sizeof init);
+            seed_cpu(&init, 123 + variant, sp);
+            init.nzcv = variant ? 0xa0000000 : 0;
+            want = init;
+            for (size_t i = 0; i < sizeof regs / sizeof regs[0]; i++) {
+                const unsigned *r = regs[i];
+                want.v[r[0]] = want.v[r[1]] ^ want.v[r[2]] ^ want.v[r[3]];
+            }
+            int bad = run_jit(&m, &prog, &init, &jit, NULL);
+            if (!bad) bad = compare_cpus("eor3", &want, &jit);
+            printf("eor3 seed %d: %s\n", variant, bad ? "FAIL" : "ok");
+            failed += bad != 0;
+        }
     }
     /* Again with a JIT region so small that it fills (and everything is flushed)
        in the middle of a program, chains pending and all. */
