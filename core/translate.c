@@ -595,8 +595,85 @@ static int translate_eor3(Emit *e, uint32_t insn) {
     return 1;
 }
 
+/* Use the per-CPU GPR spill area as two temporary vector slots. It is
+   idle at entry to translate_copy, and x6 is a free host GPR. Never use
+   the guest SP as a host memory address. Exclude all live input/output
+   vector registers, including aliases. No helper calls occur here. */
+static void vec_scratch_begin(Emit *e, unsigned used, unsigned *t, unsigned *u) {
+    *t = 0;
+    while (used & (1u << *t)) ++*t;
+    used |= 1u << *t;
+    *u = 0;
+    while (used & (1u << *u)) ++*u;
+    put(e, 0x91000386u | (HV_CPU_SPILL(0) << 10)); /* ADD X6,X28,#spill */
+    put(e, 0xad0000c0u | (*u << 10) | *t); /* STP Qt,Qu,[X6] */
+}
+static void vec_scratch_end(Emit *e, unsigned t, unsigned u) {
+    put(e, 0xad4000c0u | (u << 10) | t); /* LDP Qt,Qu,[X6] */
+}
+
+/* FEAT_DotProd: multiply bytes to halfwords, widen pairwise sums to
+   words, then sum each group of four and accumulate modulo 2^32.
+   Both signed and unsigned 64/128-bit and by-element forms are covered.
+   All sources and the accumulator are read before any write to Rd. */
+static int translate_dotprod(Emit *e, uint32_t insn) {
+    int indexed = (insn & 0x9fc0f400u) == 0x0f80e000u;
+    if (!indexed && (insn & 0x9fe0fc00u) != 0x0e809400u) return 0;
+    unsigned d = insn & 31u, n = (insn >> 5) & 31u, m = (insn >> 16) & 31u;
+    unsigned q = (insn >> 30) & 1u, signbit = insn & 0x20000000u;
+    unsigned t, u;
+    vec_scratch_begin(e, (1u << d) | (1u << n) | (1u << m), &t, &u);
+    if (indexed) {
+        unsigned lane = ((insn >> 21) & 1u) | (((insn >> 11) & 1u) << 1);
+        put(e, 0x4e040400u | (lane << 19) | (m << 5) | u); /* DUP Vu.4S,Vm.S[lane] */
+        m = u;
+    }
+    put(e, 0x0e20c000u | signbit | (m << 16) | (n << 5) | t); /* [SU]MULL */
+    if (q) put(e, 0x4e20c000u | signbit | (m << 16) | (n << 5) | u); /* [SU]MULL2 */
+    put(e, 0x4e602800u | signbit | (t << 5) | t); /* [SU]ADDLP */
+    if (q) put(e, 0x4e602800u | signbit | (u << 5) | u);
+    put(e, 0x4ea0bc00u | ((q ? u : t) << 16) | (t << 5) | t); /* ADDP */
+    put(e, 0x0ea08400u | (q << 30) | (t << 16) | (d << 5) | d); /* ADD; Q=0 clears high half */
+    vec_scratch_end(e, t, u);
+    return 1;
+}
+
+/* Remaining SHA3 Boolean/rotate operations, expressed in baseline NEON.
+   SHA512H/H2/SU0/SU1 are separate and are not implemented here. */
+static int translate_sha3_misc(Emit *e, uint32_t insn) {
+    int bcax = (insn & 0xffe08000u) == 0xce200000u;
+    int rax1 = (insn & 0xffe0fc00u) == 0xce608c00u;
+    int xar = (insn & 0xffe00000u) == 0xce800000u;
+    if (!bcax && !rax1 && !xar) return 0;
+    unsigned d = insn & 31u, n = (insn >> 5) & 31u, m = (insn >> 16) & 31u;
+    unsigned a = (insn >> 10) & 31u, t, u;
+    unsigned used = (1u << d) | (1u << n) | (1u << m);
+    if (bcax) used |= 1u << a;
+    if (xar && ((insn >> 10) & 63u) == 0) {
+        put(e, 0x6e201c00u | (m << 16) | (n << 5) | d);
+        return 1;
+    }
+    vec_scratch_begin(e, used, &t, &u);
+    if (bcax) {
+        put(e, 0x4e601c00u | (a << 16) | (m << 5) | t); /* BIC */
+        put(e, 0x6e201c00u | (t << 16) | (n << 5) | d);
+    } else if (rax1) {
+        put(e, 0x4f415400u | (m << 5) | t); /* SHL #1 */
+        put(e, 0x6f414400u | (m << 5) | t); /* SRI #63 */
+        put(e, 0x6e201c00u | (t << 16) | (n << 5) | d);
+    } else {
+        unsigned r = (insn >> 10) & 63u;
+        put(e, 0x6e201c00u | (m << 16) | (n << 5) | t);
+        put(e, 0x6f000400u | ((128u - r) << 16) | (t << 5) | d); /* USHR #r */
+        put(e, 0x6f005400u | ((128u - r) << 16) | (t << 5) | d); /* SLI #(64-r) */
+    }
+    vec_scratch_end(e, t, u);
+    return 1;
+}
+
 static void translate_copy(Emit *e, uint32_t insn) {
     if (translate_eor3(e, insn)) return;
+    if (translate_dotprod(e, insn) || translate_sha3_misc(e, insn)) return;
     uint32_t fields = hv_gpr_fields(insn);
     if (!fields) {
         put(e, insn);

@@ -280,5 +280,36 @@ PROGRAM eor3_portable
     .long 0xce175ed5
 END eor3_portable
 
+// JIT-only regression cases: vector and indexed dot products, aliasing and Q=0.
+PROGRAM dotprod_portable
+    .long 0x6e819402
+    .long 0x4e819400
+    .long 0x2e819401
+    .long 0x0e9f97ff
+    .long 0x6f8ae128
+    .long 0x4face16b
+    .long 0x2f8de9cd
+    .long 0x0fafe9ef
+    .long 0x6fbfea30
+    .long 0x2f94e272
+    .long 0x4f97ead5
+    .long 0x0fbae338
+END dotprod_portable
+
+PROGRAM sha3_misc_portable
+    .long 0xce210c02
+    .long 0xce251884
+    .long 0xce271d07
+    .long 0xce3f7fff
+    .long 0xce6a8d29
+    .long 0xce6b8d8b
+    .long 0xce6d8dad
+    .long 0xce9001ee
+    .long 0xce920631
+    .long 0xce93fe93
+    .long 0xce9582b5
+    .long 0xce9896f6
+END sha3_misc_portable
+
     .p2align 14
 _jit_programs_finish:
