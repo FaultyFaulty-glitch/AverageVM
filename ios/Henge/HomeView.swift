@@ -72,6 +72,8 @@ struct HomeView: View {
     @ViewBuilder private var notices: some View {
         if Device.chipTooOld {
             NoticeRow(symbol: "exclamationmark.triangle.fill", text: Device.chipTooOldText, tint: Desk.bad)
+        } else if Device.experimentalA12Z {
+            NoticeRow(symbol: "exclamationmark.triangle", text: "Experimental A12Z support: guest boot and graphics are not yet verified. Start with a disposable VM.")
         }
         if installer.busy {
             Button { tab = .install } label: {
