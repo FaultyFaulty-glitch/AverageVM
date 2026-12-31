@@ -13,9 +13,11 @@
 
 name: Build Henge IPA
 
-# Manual only (Actions tab > Build Henge IPA > Run workflow): pushes to main don't build an IPA.
+# Build experimental A12Z changes on push; keep manual builds available.
 on:
   workflow_dispatch: {}
+  push:
+    branches: [a12z-compat]
 
 env:
   HUSK: ${{ github.workspace }}/Husk
